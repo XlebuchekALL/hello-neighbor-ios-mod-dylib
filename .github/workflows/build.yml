@@ -15,22 +15,19 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            build-essential clang lld make perl curl git unzip xz-utils python3 ca-certificates
+          sudo apt-get install -y --no-install-recommends build-essential clang lld make perl curl git unzip xz-utils python3 ca-certificates
 
       - name: Fix libtinfo.so.5 for Linux iOS toolchain
         run: |
           set -e
           if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ] && [ ! -e /lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
             TMP_DEB=$(mktemp /tmp/libtinfo5_XXXXXX.deb)
-            curl -fsSL "http://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.1_amd64.deb" -o "$TMP_DEB" || \
-            curl -fsSL "http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.4-4ubuntu1_amd64.deb" -o "$TMP_DEB" || true
+            curl -fsSL "http://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.1_amd64.deb" -o "$TMP_DEB" || curl -fsSL "http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.4-4ubuntu1_amd64.deb" -o "$TMP_DEB" || true
             if [ -s "$TMP_DEB" ] && dpkg-deb -t "$TMP_DEB" >/dev/null 2>&1; then
               sudo dpkg -i "$TMP_DEB" || true
             fi
             rm -f "$TMP_DEB"
           fi
-
           if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
             sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends libtinfo6 || true
@@ -39,8 +36,37 @@ jobs:
               sudo ln -sf "$LIB_SRC" /usr/lib/x86_64-linux-gnu/libtinfo.so.5
             fi
           fi
-
           echo "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-          ls -la /usr/lib/x86_64-linux-gnu/libtinfo.so* || true
 
-      - name
+      - name: Install Theos
+        run: |
+          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
+          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+
+      - name: Install Linux iOS toolchain & SDK
+        run: |
+          mkdir -p "$HOME/theos/toolchain/linux/iphone" "$HOME/theos/sdks"
+          curl -fsSL https://github.com/sbingner/llvm-project/releases/latest/download/linux-ios-arm64e-clang-toolchain.tar.lzma -o /tmp/tc.tar.lzma || true
+          if [ -s /tmp/tc.tar.lzma ]; then
+            tar -xf /tmp/tc.tar.lzma -C "$HOME/theos/toolchain/linux/iphone" --strip-components=1 || true
+          fi
+          git clone --depth=1 https://github.com/theos/sdks.git /tmp/sdks
+          cp -r /tmp/sdks/iPhoneOS*.sdk "$HOME/theos/sdks/"
+
+      - name: Build Tweak (.dylib)
+        run: |
+          export THEOS="$HOME/theos"
+          export PATH="$THEOS/bin:$PATH"
+          export LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
+          find . -maxdepth 3 -name "Makefile"
+          make clean || true
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless -j"$(nproc)"
+          mkdir -p dist
+          find .theos -name "HNModMenu.dylib" -exec cp {} dist/HNModMenu.dylib \;
+          ls -lh dist/HNModMenu.dylib
+
+      - name: Upload dylib artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: HNModMenu-dylib
+          path: dist/HNModMenu.dylib
