@@ -16,39 +16,33 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang lld make perl curl git unzip xz-utils python3 ca-certificates
-          for pkg in libxml2-16 libxml2-2 libxml2-dev; do
-            sudo apt-get install -y --no-install-recommends "$pkg" && break || true
-          done
+            build-essential clang lld make perl curl git unzip xz-utils python3 ca-certificates binutils
 
-      - name: Fix shared libs for Linux iOS toolchain
+      - name: Prepare compat libs for Linux iOS toolchain
         run: |
           set -e
-          if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ] && [ ! -e /lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
-            TMP_DEB=$(mktemp /tmp/libtinfo5_XXXXXX.deb)
-            curl -fsSL "http://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.1_amd64.deb" -o "$TMP_DEB" || curl -fsSL "http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.4-4ubuntu1_amd64.deb" -o "$TMP_DEB" || true
-            if [ -s "$TMP_DEB" ] && dpkg-deb -t "$TMP_DEB" >/dev/null 2>&1; then
-              sudo dpkg -i "$TMP_DEB" || true
-            fi
-            rm -f "$TMP_DEB"
-          fi
-          if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
-            sudo apt-get install -y --no-install-recommends libtinfo6 || true
-            LIB_SRC=$(find /lib /usr/lib -name "libtinfo.so.6*" 2>/dev/null | head -n 1)
-            if [ -n "$LIB_SRC" ]; then
-              sudo ln -sf "$LIB_SRC" /usr/lib/x86_64-linux-gnu/libtinfo.so.5
-            fi
+          COMPAT_DIR=/opt/compat-libs
+          sudo mkdir -p "$COMPAT_DIR"
+
+          # 1. Настоящий libxml2.so.2 (из Ubuntu 22.04 jammy) для libLLVM-10.so
+          TMP_DIR=$(mktemp -d /tmp/compat_XXXXXX)
+          curl -fsSL "http://security.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.9.13+dfsg-1ubuntu0.4_amd64.deb" -o "$TMP_DIR/xml.deb" \
+            || curl -fsSL "http://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.9.13+dfsg-1ubuntu0.3_amd64.deb" -o "$TMP_DIR/xml.deb"
+          dpkg-deb -x "$TMP_DIR/xml.deb" "$TMP_DIR/xml_root"
+          sudo cp -a "$TMP_DIR/xml_root"/usr/lib/x86_64-linux-gnu/libxml2.so.2* "$COMPAT_DIR/"
+
+          # 2. libtinfo.so.5 (из Ubuntu 22.04 jammy) для clang/clang++
+          curl -fsSL "http://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.1_amd64.deb" -o "$TMP_DIR/tinfo.deb" \
+            || curl -fsSL "http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2_amd64.deb" -o "$TMP_DIR/tinfo.deb" || true
+          if [ -s "$TMP_DIR/tinfo.deb" ]; then
+            dpkg-deb -x "$TMP_DIR/tinfo.deb" "$TMP_DIR/tinfo_root"
+            sudo cp -a "$TMP_DIR/tinfo_root"/lib/x86_64-linux-gnu/libtinfo.so.5* "$COMPAT_DIR/" 2>/dev/null || true
+            sudo cp -a "$TMP_DIR/tinfo_root"/usr/lib/x86_64-linux-gnu/libtinfo.so.5* "$COMPAT_DIR/" 2>/dev/null || true
           fi
 
-          if [ ! -e /usr/lib/x86_64-linux-gnu/libxml2.so.2 ]; then
-            XML_SRC=$(find /lib /usr/lib -name "libxml2.so*" 2>/dev/null | head -n 1)
-            if [ -n "$XML_SRC" ]; then
-              sudo ln -sf "$XML_SRC" /usr/lib/x86_64-linux-gnu/libxml2.so.2
-            fi
-          fi
-
-          echo "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
-          ls -la /usr/lib/x86_64-linux-gnu/libxml2.so* /usr/lib/x86_64-linux-gnu/libtinfo.so* || true
+          sudo ldconfig
+          rm -rf "$TMP_DIR"
+          ls -la "$COMPAT_DIR"
 
       - name: Install Theos
         run: |
@@ -58,10 +52,8 @@ jobs:
       - name: Install Linux iOS toolchain & SDK
         run: |
           mkdir -p "$HOME/theos/toolchain/linux/iphone" "$HOME/theos/sdks"
-          curl -fsSL https://github.com/sbingner/llvm-project/releases/latest/download/linux-ios-arm64e-clang-toolchain.tar.lzma -o /tmp/tc.tar.lzma || true
-          if [ -s /tmp/tc.tar.lzma ]; then
-            tar -xf /tmp/tc.tar.lzma -C "$HOME/theos/toolchain/linux/iphone" --strip-components=1 || true
-          fi
+          curl -fsSL https://github.com/sbingner/llvm-project/releases/latest/download/linux-ios-arm64e-clang-toolchain.tar.lzma -o /tmp/tc.tar.lzma
+          tar -xf /tmp/tc.tar.lzma -C "$HOME/theos/toolchain/linux/iphone" --strip-components=1
           git clone --depth=1 https://github.com/theos/sdks.git /tmp/sdks
           cp -r /tmp/sdks/iPhoneOS*.sdk "$HOME/theos/sdks/"
 
@@ -69,16 +61,4 @@ jobs:
         run: |
           export THEOS="$HOME/theos"
           export PATH="$THEOS/bin:$PATH"
-          export LD_LIBRARY_PATH="/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}"
-          find . -maxdepth 3 -name "Makefile"
-          make clean || true
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless -j"$(nproc)"
-          mkdir -p dist
-          find .theos -name "HNModMenu.dylib" -exec cp {} dist/HNModMenu.dylib \;
-          ls -lh dist/HNModMenu.dylib
-
-      - name: Upload dylib artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: HNModMenu-dylib
-          path: dist/HNModMenu.dylib
+          export LD_LIBRARY_PATH="/opt/compat-libs:${LD_LIBRARY_PATH
