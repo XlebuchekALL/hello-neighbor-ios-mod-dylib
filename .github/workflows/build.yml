@@ -16,37 +16,31 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang lld make perl curl git unzip xz-utils python3
+            build-essential clang lld make perl curl git unzip xz-utils python3 ca-certificates
 
-      - name: Install Theos
+      - name: Fix libtinfo.so.5 for Linux iOS toolchain
         run: |
-          git clone --recursive https://github.com/theos/theos.git $HOME/theos
-          echo "THEOS=$HOME/theos" >> $GITHUB_ENV
-
-      - name: Install Linux iOS toolchain & SDK
-        run: |
-          mkdir -p $THEOS/toolchain/linux/iphone
-          curl -fsSL https://github.com/sbingner/llvm-project/releases/latest/download/linux-ios-arm64e-clang-toolchain.tar.lzma -o /tmp/tc.tar.lzma || true
-          if [ -s /tmp/tc.tar.lzma ]; then
-            tar -xf /tmp/tc.tar.lzma -C $THEOS/toolchain/linux/iphone --strip-components=1 || true
+          set -e
+          if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ] && [ ! -e /lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
+            TMP_DEB=$(mktemp /tmp/libtinfo5_XXXXXX.deb)
+            curl -fsSL "http://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.1_amd64.deb" -o "$TMP_DEB" || \
+            curl -fsSL "http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.4-4ubuntu1_amd64.deb" -o "$TMP_DEB" || true
+            if [ -s "$TMP_DEB" ] && dpkg-deb -t "$TMP_DEB" >/dev/null 2>&1; then
+              sudo dpkg -i "$TMP_DEB" || true
+            fi
+            rm -f "$TMP_DEB"
           fi
-          git clone --depth=1 https://github.com/theos/sdks.git /tmp/sdks
-          cp -r /tmp/sdks/iPhoneOS*.sdk $THEOS/sdks/
 
-      - name: Build Tweak (.dylib)
-        env:
-          THEOS_MAKE_PATH: /root/theos/makefiles
-        run: |
-          export THEOS=$HOME/theos
-          export PATH="$THEOS/bin:$PATH"
-          make clean || true
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless -j$(nproc)
-          mkdir -p dist
-          find .theos -name "HNModMenu.dylib" -exec cp {} dist/HNModMenu.dylib \;
-          ls -lh dist/HNModMenu.dylib
+          if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y --no-install-recommends libtinfo6 || true
+            LIB_SRC=$(find /lib /usr/lib -name "libtinfo.so.6*" 2>/dev/null | head -n 1)
+            if [ -n "$LIB_SRC" ]; then
+              sudo ln -sf "$LIB_SRC" /usr/lib/x86_64-linux-gnu/libtinfo.so.5
+            fi
+          fi
 
-      - name: Upload dylib artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: HNModMenu-dylib
-          path: dist/HNModMenu.dylib
+          echo "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          ls -la /usr/lib/x86_64-linux-gnu/libtinfo.so* || true
+
+      - name
