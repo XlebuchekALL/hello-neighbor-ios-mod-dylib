@@ -16,8 +16,10 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential clang lld make perl curl git unzip xz-utils python3 ca-certificates \
-            libxml2 libxml2-dev
+            build-essential clang lld make perl curl git unzip xz-utils python3 ca-certificates
+          for pkg in libxml2-16 libxml2-2 libxml2-dev; do
+            sudo apt-get install -y --no-install-recommends "$pkg" && break || true
+          done
 
       - name: Fix shared libs for Linux iOS toolchain
         run: |
