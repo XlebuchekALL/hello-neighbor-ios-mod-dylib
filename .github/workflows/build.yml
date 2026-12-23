@@ -15,9 +15,11 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential clang lld make perl curl git unzip xz-utils python3 ca-certificates
+          sudo apt-get install -y --no-install-recommends \
+            build-essential clang lld make perl curl git unzip xz-utils python3 ca-certificates \
+            libxml2 libxml2-dev
 
-      - name: Fix libtinfo.so.5 for Linux iOS toolchain
+      - name: Fix shared libs for Linux iOS toolchain
         run: |
           set -e
           if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ] && [ ! -e /lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
@@ -29,14 +31,22 @@ jobs:
             rm -f "$TMP_DEB"
           fi
           if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
-            sudo apt-get update -qq
             sudo apt-get install -y --no-install-recommends libtinfo6 || true
             LIB_SRC=$(find /lib /usr/lib -name "libtinfo.so.6*" 2>/dev/null | head -n 1)
             if [ -n "$LIB_SRC" ]; then
               sudo ln -sf "$LIB_SRC" /usr/lib/x86_64-linux-gnu/libtinfo.so.5
             fi
           fi
+
+          if [ ! -e /usr/lib/x86_64-linux-gnu/libxml2.so.2 ]; then
+            XML_SRC=$(find /lib /usr/lib -name "libxml2.so*" 2>/dev/null | head -n 1)
+            if [ -n "$XML_SRC" ]; then
+              sudo ln -sf "$XML_SRC" /usr/lib/x86_64-linux-gnu/libxml2.so.2
+            fi
+          fi
+
           echo "LD_LIBRARY_PATH=/usr/lib/x86_64-linux-gnu:${LD_LIBRARY_PATH:-}" >> "$GITHUB_ENV"
+          ls -la /usr/lib/x86_64-linux-gnu/libxml2.so* /usr/lib/x86_64-linux-gnu/libtinfo.so* || true
 
       - name: Install Theos
         run: |
