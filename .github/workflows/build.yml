@@ -23,42 +23,47 @@ jobs:
           set -e
           COMPAT_DIR=/opt/compat-libs
           sudo mkdir -p "$COMPAT_DIR"
-
-          # 1. Настоящий libxml2.so.2 (из Ubuntu 22.04 jammy) для libLLVM-10.so
           TMP_DIR=$(mktemp -d /tmp/compat_XXXXXX)
-          curl -fsSL "http://security.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.9.13+dfsg-1ubuntu0.4_amd64.deb" -o "$TMP_DIR/xml.deb" \
-            || curl -fsSL "http://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/libxml2_2.9.13+dfsg-1ubuntu0.3_amd64.deb" -o "$TMP_DIR/xml.deb"
-          dpkg-deb -x "$TMP_DIR/xml.deb" "$TMP_DIR/xml_root"
-          sudo cp -a "$TMP_DIR/xml_root"/usr/lib/x86_64-linux-gnu/libxml2.so.2* "$COMPAT_DIR/"
 
-          # 2. libtinfo.so.5 (из Ubuntu 22.04 jammy) для clang/clang++
-          curl -fsSL "http://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2ubuntu0.1_amd64.deb" -o "$TMP_DIR/tinfo.deb" \
-            || curl -fsSL "http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/libtinfo5_6.3-2_amd64.deb" -o "$TMP_DIR/tinfo.deb" || true
-          if [ -s "$TMP_DIR/tinfo.deb" ]; then
-            dpkg-deb -x "$TMP_DIR/tinfo.deb" "$TMP_DIR/tinfo_root"
-            sudo cp -a "$TMP_DIR/tinfo_root"/lib/x86_64-linux-gnu/libtinfo.so.5* "$COMPAT_DIR/" 2>/dev/null || true
-            sudo cp -a "$TMP_DIR/tinfo_root"/usr/lib/x86_64-linux-gnu/libtinfo.so.5* "$COMPAT_DIR/" 2>/dev/null || true
+          # 1. Находим актуальный .deb для libxml2 (ветка 2.9.x, чтобы был libxml2.so.2 с версиями символов)
+          XML_DEB=""
+          for base in \
+            "http://security.ubuntu.com/ubuntu/pool/main/libx/libxml2/" \
+            "http://archive.ubuntu.com/ubuntu/pool/main/libx/libxml2/"
+          do
+            FILE=$(curl -fsSL "$base" | grep -oE 'libxml2_2\.9\.[0-9.+~a-z-]*ubuntu[0-9.]*_amd64\.deb' | sort -V | tail -n 1 || true)
+            if [ -n "$FILE" ]; then
+              if curl -fsSL "${base}${FILE}" -o "$TMP_DIR/xml.deb"; then
+                XML_DEB="$TMP_DIR/xml.deb"
+                echo "Downloaded XML deb: ${base}${FILE}"
+                break
+              fi
+            fi
+          done
+
+          if [ -z "$XML_DEB" ] \vert{}\vert{} [ ! -s "$XML_DEB" ]; then
+            echo "Failed to download libxml2 2.9.x .deb"
+            exit 1
           fi
 
-          sudo ldconfig
-          rm -rf "$TMP_DIR"
-          ls -la "$COMPAT_DIR"
+          dpkg-deb -x "$XML_DEB" "$TMP_DIR/xml_root"
+          sudo cp -a "$TMP_DIR/xml_root"/usr/lib/x86_64-linux-gnu/libxml2.so.2* "$COMPAT_DIR/"
 
-      - name: Install Theos
-        run: |
-          git clone --recursive https://github.com/theos/theos.git "$HOME/theos"
-          echo "THEOS=$HOME/theos" >> "$GITHUB_ENV"
+          # 2. libtinfo.so.5 (опционально, если уже есть в системе — пропускаем)
+          if [ ! -e /usr/lib/x86_64-linux-gnu/libtinfo.so.5 ] && [ ! -e /lib/x86_64-linux-gnu/libtinfo.so.5 ]; then
+            TINFO_DEB=""
+            for base in \
+              "http://security.ubuntu.com/ubuntu/pool/universe/n/ncurses/" \
+              "http://archive.ubuntu.com/ubuntu/pool/universe/n/ncurses/"
+            do
+              TFILE=$(curl -fsSL "$base" | grep -oE 'libtinfo5_6\.3-[^"<>]*_amd64\.deb' | sort -V | tail -n 1 || true)
+              if [ -n "$TFILE" ] && curl -fsSL "${base}${TFILE}" -o "$TMP_DIR/tinfo.deb"; then
+                TINFO_DEB="$TMP_DIR/tinfo.deb"
+                echo "Downloaded tinfo deb: ${base}${TFILE}"
+                break
+              fi
+            done
 
-      - name: Install Linux iOS toolchain & SDK
-        run: |
-          mkdir -p "$HOME/theos/toolchain/linux/iphone" "$HOME/theos/sdks"
-          curl -fsSL https://github.com/sbingner/llvm-project/releases/latest/download/linux-ios-arm64e-clang-toolchain.tar.lzma -o /tmp/tc.tar.lzma
-          tar -xf /tmp/tc.tar.lzma -C "$HOME/theos/toolchain/linux/iphone" --strip-components=1
-          git clone --depth=1 https://github.com/theos/sdks.git /tmp/sdks
-          cp -r /tmp/sdks/iPhoneOS*.sdk "$HOME/theos/sdks/"
-
-      - name: Build Tweak (.dylib)
-        run: |
-          export THEOS="$HOME/theos"
-          export PATH="$THEOS/bin:$PATH"
-          export LD_LIBRARY_PATH="/opt/compat-libs:${LD_LIBRARY_PATH
+            if [ -n "$TINFO_DEB" ] && [ -s "$TINFO_DEB" ]; then
+              dpkg-deb -x "$TINFO_DEB" "$TMP_DIR/tinfo_root"
+              sudo cp -a "$TMP_DIR/tinfo_root"/lib/x86_64-linux-gnu/libtinfo.so.5* "$COMPAT_DIR/" 2>/dev/null ||
